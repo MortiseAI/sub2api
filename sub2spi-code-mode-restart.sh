@@ -17,6 +17,20 @@ fi
 success() { printf '%s%s%s\n' "$GREEN" "$1" "$RESET"; }
 error() { printf '%s%s%s\n' "$RED" "$1" "$RESET" >&2; }
 
+find_lan_ip() {
+  if command -v ip >/dev/null 2>&1; then
+    # This looks up a route locally without sending traffic.
+    ip -4 route get 192.0.2.1 2>/dev/null | awk '{
+      for (i = 1; i < NF; i++) if ($i == "src") { print $(i + 1); exit }
+    }'
+  elif command -v ifconfig >/dev/null 2>&1; then
+    ifconfig -a 2>/dev/null | awk '
+      /^[^[:space:]]/ { active = /<UP,/ && /BROADCAST/ && /RUNNING/ }
+      active && $1 == "inet" && $2 !~ /^(127\.|169\.254\.)/ { print $2; exit }
+    '
+  fi
+}
+
 for command in pnpm go lsof; do
   if ! command -v "$command" >/dev/null 2>&1; then
     error "[CMS -> 错误] 缺少必要命令：${command}。"
@@ -82,8 +96,17 @@ trap 'kill "$server_pid" 2>/dev/null || true; wait "$server_pid" 2>/dev/null || 
 trap 'kill "$server_pid" 2>/dev/null || true; wait "$server_pid" 2>/dev/null || true; exit 143' TERM HUP
 attempts=0
 while [ "$attempts" -lt 30 ]; do
-  if lsof -nP -a -p "$server_pid" -iTCP:"$PORT" -sTCP:LISTEN >/dev/null 2>&1; then
+  address=$(lsof -nP -a -p "$server_pid" -iTCP:"$PORT" -sTCP:LISTEN -Fn 2>/dev/null |
+    awk '/^n/ { print substr($0, 2); exit }')
+  if [ -n "$address" ]; then
+    case "$address" in
+      \*:*|0.0.0.0:*|\[::\]:*)
+        lan_ip=$(find_lan_ip)
+        address="${lan_ip:-127.0.0.1}:${PORT}"
+        ;;
+    esac
     success "[CMS -> 启动] sub2api 启动成功，正在监听端口 ${PORT}。"
+    success "[CMS -> 启动] 访问地址 http://${address}/"
     break
   fi
   if ! kill -0 "$server_pid" 2>/dev/null; then
